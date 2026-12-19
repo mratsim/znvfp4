@@ -1,3 +1,8 @@
+# Model files
+# -----------------------------------------------------------------------------------------
+MODELS/*
+!MODELS/.gitkeep
+
 # Build artifacts shall be put in an ignored build/ directory
 # Ignore dynamic, static libs and libtool archive files
 # -----------------------------------------------------------------------------------------
@@ -13,6 +18,7 @@ build/
 *.out
 
 # Zig
+# -----------------------------------------------------------------------------------------
 .zig-cache/
 zig-out/
 zig-pkg/
