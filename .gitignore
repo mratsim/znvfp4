@@ -1,0 +1,32 @@
+# Build artifacts shall be put in an ignored build/ directory
+# Ignore dynamic, static libs and libtool archive files
+# -----------------------------------------------------------------------------------------
+build/
+*.so
+*.so.*
+*.dylib
+*.a
+*.lib
+*.la
+*.dll
+*.exe
+*.out
+
+# Zig
+.zig-cache/
+zig-out/
+zig-pkg/
+
+# MacOS
+# -----------------------------------------------------------------------------------------
+*.dylib.dSYM/
+
+# Swap or debug
+# -----------------------------------------------------------------------------------------
+*.swp
+*~
+
+# Perf artifacts
+# -----------------------------------------------------------------------------------------
+perf.data
+perf.data.old
