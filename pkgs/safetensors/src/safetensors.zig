@@ -122,6 +122,13 @@ pub const SafeTensor = struct {
         st.mmap.destroy(io);
         st.arena.deinit();
     }
+
+    pub fn getMmapView(st: *const SafeTensor, tensor_name: []const u8) ?[]const u8 {
+        const info = st.tensors.get(tensor_name) orelse return null;
+        const start = st.data_section_offset + info.data_offsets[0];
+        const stop_ex = st.data_section_offset + info.data_offsets[1];
+        return st.mmap.memory[start..stop_ex];
+    }
 };
 
 // ############################################################
@@ -130,7 +137,7 @@ pub const SafeTensor = struct {
 //
 // ############################################################
 
-fn product(shape: []const usize) usize {
+pub fn product(shape: []const usize) usize {
     if (shape.len == 0) {
         return 1;
     }
