@@ -16,7 +16,7 @@ pub fn Ref(comptime T: type) type {
     const Rc = struct {
         refcount: std.atomic.Value(usize),
         value: T,
-        allocator: std.mem.Allocator,
+        self_allocator: std.mem.Allocator,
     };
 
     return struct {
@@ -28,23 +28,20 @@ pub fn Ref(comptime T: type) type {
             ref.* = .{
                 .refcount = std.atomic.Value(usize).init(1),
                 .value = value,
-                .allocator = allocator,
+                .self_allocator = allocator,
             };
             return .{ .ref = ref };
         }
 
-        // Shallow copy pointee
-        // and get a shared handle to it
-        pub fn retain(self: Self) Self {
+        pub fn incref(self: Self) Self {
             _ = self.ref.refcount.fetchAdd(1, .monotonic); // monotonic is "relaxed" semantics
             return .{ .ref = self.ref };
         }
 
-        pub fn release(self: *Self) void {
+        pub fn decref(self: *Self) void {
             if (self.ref.refcount.fetchSub(1, .acq_rel) == 1) {
                 self.ref.value.deinit(); // duck-typed
-                const allocator = self.ref.allocator;
-                allocator.destroy(self.ref);
+                self.ref.self_allocator.destroy(self.ref);
             }
         }
     };
