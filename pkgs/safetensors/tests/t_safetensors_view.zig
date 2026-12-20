@@ -4,7 +4,7 @@
 // Safetensors fixture tests (views)
 //
 // Run from repo root:
-//   zig test --dep safetensors -Mroot=pkgs/safetensors/tests/test_safetensors_view.zig -Msafetensors=pkgs/safetensors/src/safetensors.zig
+//   zig test --dep safetensors -Mroot=pkgs/safetensors/tests/t_safetensors_view.zig -Msafetensors=pkgs/safetensors/src/safetensors.zig
 
 const std = @import("std");
 const safetensors = @import("safetensors");
