@@ -53,6 +53,14 @@ fn dtypeFromElementType(comptime T: type) Dtype {
 
 const MAX_RANK = 5;
 
+pub fn product(shape: []const usize) usize {
+    var result: usize = 1;
+    for (shape) |dim| {
+        result *= dim;
+    }
+    return result;
+}
+
 const LayoutBasic = struct {
     shape: [MAX_RANK]usize = .{ 0, 0, 0, 0, 0 },
     strides: [MAX_RANK]usize = .{ 0, 0, 0, 0, 0 },
@@ -100,43 +108,6 @@ fn LayoutCuTe(comptime Sh: type, comptime St: type) type {
     };
 }
 
-// Device Memory
-// -----------------------------------------------------------------------
-
-// DeviceMem duck-typed protocol:
-//   - ElemType: comptime element type T
-//   - deinit(self: *@This()) void
-// Concrete backends provide their own storage/handle fields.
-//
-// As tensors can be views over the same memory (due to slicing)
-// DeviceMem must be a shared_pointer / have reference semantics
-// Furthermore, terabytes could be allocated so we need to make sure
-// garbage collection is done deterministically as soon as a tensor is unused.
-
-fn CpuMem(comptime T: type) type {
-    return struct {
-        const ElemType = T;
-        const Align = 64;
-
-        data: []align(Align) T,
-        allocator: std.mem.Allocator,
-
-        fn alloc(allocator: std.mem.Allocator, len: usize) !@This() {
-            return .{
-                .data = try allocator.alignedAlloc(T, Align, len),
-                .allocator = allocator,
-            };
-        }
-
-        pub fn deinit(self: *@This()) void {
-            self.allocator.free(self.data);
-        }
-    };
-}
-
-// GPU extension:
-//   pub fn CudaMem(comptime T: type) type { ... }
-
 // #######################################################################
 //
 //                            Tensors
@@ -155,17 +126,15 @@ fn TensorImpl(comptime DeviceMem: type, comptime Layout: type) type {
         mem: refs.Ref(DeviceMem), // shared refcounted reference
         offset: usize = 0,
         layout: Layout,
+        self_allocator: std.mem.Allocator, // TensorImpl is a reference.
 
         fn size(self: *const Self) usize {
-            var count: usize = 1;
-            for (self.layout.shape[0..self.layout.rank]) |dim| {
-                count *= dim;
-            }
-            return count;
+            return product(self.layout.shape[0..self.layout.rank]);
         }
 
         fn deinit(self: *Self) void {
-            self.mem.release();
+            self.mem.decref();
+            self.self_allocator.destroy(self);
         }
     };
 }
@@ -182,6 +151,7 @@ pub const Tensor = struct {
         shape: *const fn (*anyopaque) []const usize,
         strides: *const fn (*anyopaque) []const usize,
         offset: *const fn (*anyopaque) usize,
+        deinit: *const fn (*anyopaque) void,
     };
 
     fn Delegate(comptime Impl: type) type {
@@ -200,6 +170,11 @@ pub const Tensor = struct {
                 const self: *Impl = @ptrCast(@alignCast(ctx));
                 return self.offset;
             }
+
+            fn deinit(ctx: *anyopaque) void {
+                const self: *Impl = @ptrCast(@alignCast(ctx));
+                self.deinit();
+            }
         };
     }
 
@@ -213,12 +188,17 @@ pub const Tensor = struct {
             .shape = delegate.shape,
             .strides = delegate.strides,
             .offset = delegate.offset,
+            .deinit = delegate.deinit,
         };
         return .{
             .dtype = dtypeFromElementType(Impl.ElemType),
             .impl = @as(*anyopaque, @ptrCast(impl)),
             .vtable = &vtable,
         };
+    }
+
+    pub fn deinit(self: *Tensor) void {
+        self.vtable.deinit(self.impl);
     }
 
     // Metadata accessors
@@ -234,3 +214,30 @@ pub const Tensor = struct {
         return self.vtable.offset(self.impl);
     }
 };
+
+pub fn tensor(engine: anytype, data: anytype, shape: []const usize) !Tensor {
+    const T = std.meta.Elem(@TypeOf(data));
+    const values: []const T = data;
+
+    const layout = try LayoutBasic.init(shape);
+    const numel = product(shape);
+    if (values.len != numel) {
+        return error.InvalidDataLength;
+    }
+
+    const mem = try engine.alloc(T, numel);
+    const DeviceMem = @TypeOf(mem);
+    const mem_ref = try refs.Ref(DeviceMem).init(engine.allocator, mem);
+
+    @memcpy(mem.data, values);
+
+    const Impl = TensorImpl(DeviceMem, LayoutBasic);
+    const implRef = try engine.allocator.create(Impl);
+    implRef.* = .{
+        .mem = mem_ref,
+        .layout = layout,
+        .self_allocator = engine.allocator,
+    };
+
+    return Tensor.implBy(implRef);
+}
