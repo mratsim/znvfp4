@@ -35,31 +35,43 @@ pub fn getRingBufferSize(
     return num_slots * (@sizeOf(SlotMeta) + chunk_size);
 }
 
-pub const RingBuffer = struct {
-
-    // Lifecycle:
-    //
-    // Producers call
-    // - producerReserveBlocking -> Slot{ .index: usize, view: []slign(128) u8}
-    // - producerPublish
-
+/// MPSC RingBuffer
+/// Lifecycle:
+///
+/// Producers call
+/// - producerReserveBlocking -> Slot{ .index: usize, view: []align(128) u8}
+/// - producerPublish(Slot)
+///
+/// Consumer call
+/// - consumerReadBlocking -> []u8
+/// - consumerFinish(consumedBytes)
+///
+/// consumerReadBlocking awaits until a producer publishes the next slot
+/// producerReserveBlocking awaits until a consumer finish reading the next slot
+pub const MpscRingBuffer = struct {
     slot_states: []SlotMeta,
     buffer: []align(128) u8,
     chunk_size: usize,
     num_slots: usize,
-    front: usize,
-    back: usize,
-    occupied: usize,
-    processed_len: usize,
+
+    // Consumer cacheline
+    front: usize align(128),
     consumed_len: usize,
-    free_slots: Io.Semaphore,
+
+    // Shared cacheline
+    free_slots: Io.Semaphore align(128),
+    occupied: std.atomic.Value(usize),
+    processed_len: std.atomic.Value(usize),
+
+    // Producer cache-line
+    back: std.atomic.Value(usize) align(128),
 
     pub fn init(
         buffer: []align(128) u8,
         num_chunks: usize,
         num_extra_buffering_chunks: usize,
         chunk_size: usize,
-    ) error{ InvalidChunkSize, InvalidBufferSize }!RingBuffer {
+    ) error{ InvalidChunkSize, InvalidBufferSize }!MpscRingBuffer {
         if (chunk_size == 0 or chunk_size % 128 != 0) {
             return error.InvalidChunkSize;
         }
@@ -81,18 +93,18 @@ pub const RingBuffer = struct {
             .chunk_size = chunk_size,
             .num_slots = num_slots,
             .front = 0,
-            .back = 0,
-            .occupied = 0,
-            .processed_len = 0,
             .consumed_len = 0,
             .free_slots = .{ .permits = num_slots },
+            .occupied = .init(0),
+            .processed_len = .init(0),
+            .back = .init(0),
         };
     }
 
     /// Reserve a slot for writing in the ringbuffer.
     /// We assume that all chunks besides the tail use the full chunk_size
     pub fn producerReserveBlocking(
-        self: *RingBuffer,
+        self: *MpscRingBuffer,
         io: Io,
         chunk_len: usize,
     ) (Io.Cancelable || error{InvalidChunkSize})!Slot {
@@ -102,16 +114,13 @@ pub const RingBuffer = struct {
 
         try self.free_slots.wait(io);
 
-        const slot_index = self.back;
+        const ticket = self.back.fetchAdd(1, .acq_rel);
+        const slot_index = ticket % self.num_slots;
         const view: []align(128) u8 = @alignCast(self.buffer[slot_index * self.chunk_size ..][0..self.chunk_size]);
 
         self.slot_states[slot_index].state.store(.wip, .release);
-        self.back = slot_index + 1;
-        if (self.back == self.num_slots) {
-            self.back = 0;
-        }
-        self.occupied += 1;
-        self.processed_len += chunk_len;
+        _ = self.occupied.fetchAdd(1, .monotonic);
+        _ = self.processed_len.fetchAdd(chunk_len, .monotonic);
 
         return .{
             .index = slot_index,
@@ -119,13 +128,13 @@ pub const RingBuffer = struct {
         };
     }
 
-    pub fn producerPublish(self: *RingBuffer, io: Io, slot: Slot) void {
+    pub fn producerPublish(self: *MpscRingBuffer, io: Io, slot: Slot) void {
         self.slot_states[slot.index].state.store(.ready, .release);
         Io.futexWake(io, SlotState, &self.slot_states[slot.index].state.raw, 1);
     }
 
     pub fn consumerReadBlocking(
-        self: *RingBuffer,
+        self: *MpscRingBuffer,
         io: Io,
     ) Io.Cancelable![]const u8 {
         const slot_index = self.front;
@@ -139,7 +148,8 @@ pub const RingBuffer = struct {
         }
 
         const cursor = self.consumed_len % self.chunk_size;
-        const remaining = self.processed_len - self.consumed_len;
+        const processed_len = self.processed_len.load(.monotonic);
+        const remaining = processed_len - self.consumed_len;
         const available = @min(self.chunk_size - cursor, remaining);
         const view: []const u8 = self.buffer[slot_index * self.chunk_size ..][0..self.chunk_size];
 
@@ -147,7 +157,7 @@ pub const RingBuffer = struct {
     }
 
     pub fn consumerFinish(
-        self: *RingBuffer,
+        self: *MpscRingBuffer,
         io: Io,
         consumed_bytes: usize,
     ) error{ InternalErrorNotReady, InvalidConsumedBytes }!void {
@@ -160,7 +170,8 @@ pub const RingBuffer = struct {
         }
 
         const cursor = self.consumed_len % self.chunk_size;
-        const remaining = self.processed_len - self.consumed_len;
+        const processed_len = self.processed_len.load(.monotonic);
+        const remaining = processed_len - self.consumed_len;
         const available = @min(self.chunk_size - cursor, remaining);
         if (consumed_bytes > available) {
             return error.InvalidConsumedBytes;
@@ -176,7 +187,7 @@ pub const RingBuffer = struct {
             if (self.front == self.num_slots) {
                 self.front = 0;
             }
-            self.occupied -= 1;
+            _ = self.occupied.fetchSub(1, .monotonic);
             self.free_slots.post(io);
         }
     }

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mamy André-Ratsimbazafy
 
 // Run from repo root:
-//   zig test --dep ring_buffers -Mroot=pkgs/ring_buffers/tests/t_ring_buffers.zig -Mring_buffers=pkgs/ring_buffers/src/ring_buffers.zig
+//   zig test --dep ring_buffers -Mroot=pkgs/ring_buffers/tests/t_ring_buffers.zig -Mring_buffers=pkgs/ring_buffers/src/mpsc_ring_buffers.zig
 
 const std = @import("std");
 const Io = std.Io;
@@ -20,7 +20,7 @@ test "ring buffer slots and transfer" {
     try std.testing.expectEqual(@as(usize, 1152), total_size);
 
     var storage: [1152]u8 align(128) = undefined;
-    var ring = try ring_buffers.RingBuffer.init(
+    var ring = try ring_buffers.MpscRingBuffer.init(
         storage[0..],
         num_chunks,
         num_extra_buffering_chunks,
@@ -28,9 +28,9 @@ test "ring buffer slots and transfer" {
     );
     const io = std.testing.io;
 
-    try std.testing.expectError(error.InvalidChunkSize, ring_buffers.RingBuffer.init(storage[0..], num_chunks, num_extra_buffering_chunks, 0));
-    try std.testing.expectError(error.InvalidChunkSize, ring_buffers.RingBuffer.init(storage[0..], num_chunks, num_extra_buffering_chunks, 128 + 1));
-    try std.testing.expectError(error.InvalidBufferSize, ring_buffers.RingBuffer.init(storage[0..], num_chunks, num_extra_buffering_chunks, 512));
+    try std.testing.expectError(error.InvalidChunkSize, ring_buffers.MpscRingBuffer.init(storage[0..], num_chunks, num_extra_buffering_chunks, 0));
+    try std.testing.expectError(error.InvalidChunkSize, ring_buffers.MpscRingBuffer.init(storage[0..], num_chunks, num_extra_buffering_chunks, 128 + 1));
+    try std.testing.expectError(error.InvalidBufferSize, ring_buffers.MpscRingBuffer.init(storage[0..], num_chunks, num_extra_buffering_chunks, 512));
     try std.testing.expectError(error.InvalidChunkSize, ring.producerReserveBlocking(io, 0));
     try std.testing.expectError(error.InvalidChunkSize, ring.producerReserveBlocking(io, chunk_size + 1));
 
@@ -46,10 +46,10 @@ test "ring buffer slots and transfer" {
     const front = try ring.consumerReadBlocking(io);
     try std.testing.expectEqual(chunk_size, front.len);
     try std.testing.expectEqual(@as(u8, 1), front[0]);
-    try ring.consumerFinish(io, 10);                          // Simulate consuming 10 bytes
+    try ring.consumerFinish(io, 10); // Simulate consuming 10 bytes
 
     const rest = try ring.consumerReadBlocking(io);
-    try std.testing.expectEqual(chunk_size - 10, rest.len);   // consume the rest 256-10 bytes
+    try std.testing.expectEqual(chunk_size - 10, rest.len); // consume the rest 256-10 bytes
     try std.testing.expectEqual(@as(u8, 2), rest[0]);
     try std.testing.expectEqual(@as(u8, 3), rest[chunk_size - 10 - 1]);
     try std.testing.expectError(error.InvalidConsumedBytes, ring.consumerFinish(io, rest.len + 1));
