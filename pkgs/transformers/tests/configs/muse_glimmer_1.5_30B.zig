@@ -13,7 +13,7 @@ const AttentionKind = transformers.muse_glimmer.AttentionKind;
 
 test "muse glimmer config parsing" {
     // We test pull-based stream readers chaining:
-    // File.Reader -> zstd.Decompress -> std.json.Reader
+    //   File.Reader -> zstd.Decompress -> std.json.Reader
     // with fixed stack buffers
 
     const allocator = std.testing.allocator;
@@ -30,9 +30,11 @@ test "muse glimmer config parsing" {
     const zstd_buffer = try allocator.alloc(u8, window_len + std.compress.zstd.block_size_max);
     defer allocator.free(zstd_buffer);
 
-    var zstd_stream: std.compress.zstd.Decompress = .init(&file_reader.interface, zstd_buffer, .{
-        .window_len = window_len,
-    });
+    var zstd_stream: std.compress.zstd.Decompress = .init(
+        &file_reader.interface,
+        zstd_buffer,
+        .{ .window_len = window_len }
+    );
 
     const config = try MuseGlimmerConfig.parse(allocator, &zstd_stream.reader);
     defer allocator.free(config.layer_types);

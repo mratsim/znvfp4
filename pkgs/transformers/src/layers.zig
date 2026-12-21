@@ -57,10 +57,12 @@ pub const GatedAttention = struct {
 
 /// SandwichDecoderLayer
 ///
+///         residual connection
 ///  -----------------------------------------------------------
 /// |                                                          |
 /// x -> input_layernorm -> attn -> post_attention_layernorm + x -> h
 ///
+///         residual connection
 /// -----------------------------------------------------------------------
 /// |                                                                     |
 /// h -> pre_feedforward_layernorm -> mlp -> post_feedforward_layernorm + h -> out

@@ -34,9 +34,12 @@ pub const MuseGlimmerConfig = struct {
         var json_reader = std.json.Reader.init(allocator, reader);
         defer json_reader.deinit();
 
-        var parsed = try std.json.parseFromTokenSource(RawConfig, allocator, &json_reader, .{
-            .ignore_unknown_fields = true,
-        });
+        var parsed = try std.json.parseFromTokenSource(
+            RawConfig,
+            allocator,
+            &json_reader,
+            .{.ignore_unknown_fields = true}
+        );
         defer parsed.deinit();
 
         var config = parsed.value.text_config;
