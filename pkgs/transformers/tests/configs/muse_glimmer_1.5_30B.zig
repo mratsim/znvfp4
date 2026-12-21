@@ -12,21 +12,25 @@ const MuseGlimmerConfig = transformers.muse_glimmer.MuseGlimmerConfig;
 const AttentionKind = transformers.muse_glimmer.AttentionKind;
 
 test "muse glimmer config parsing" {
+    // We test pull-based stream readers chaining:
+    // File.Reader -> zstd.Decompress -> std.json.Reader
+    // with fixed stack buffers
+
     const allocator = std.testing.allocator;
-    const compressed = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "pkgs/transformers/tests/configs/muse_glimmer_1.5_30B.json.zst",
-        allocator,
-        .limited(1 << 20), // 1 MiB, prevents decompression bombs
-    );
-    defer allocator.free(compressed);
+    const io = std.testing.io;
+
+    const path = "pkgs/transformers/tests/configs/muse_glimmer_1.5_30B.json.zst";
+    const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+    defer file.close(io);
+
+    var file_buffer: [4096]u8 = undefined;
+    var file_reader: std.Io.File.Reader = file.reader(io, &file_buffer);
 
     const window_len = 128 * 1024; // 128 KiB
     const zstd_buffer = try allocator.alloc(u8, window_len + std.compress.zstd.block_size_max);
     defer allocator.free(zstd_buffer);
 
-    var input: std.Io.Reader = .fixed(compressed);
-    var zstd_stream: std.compress.zstd.Decompress = .init(&input, zstd_buffer, .{
+    var zstd_stream: std.compress.zstd.Decompress = .init(&file_reader.interface, zstd_buffer, .{
         .window_len = window_len,
     });
 
