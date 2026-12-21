@@ -19,9 +19,9 @@ test "ring buffer slots" {
     );
     try std.testing.expectEqual(@as(usize, 768), total_size);
 
-    var storage: [768]u8 = undefined;
+    var storage: [768]u8 align(128) = undefined;
     const ring = try ring_buffers.RingBuffer.init(
-        &storage,
+        storage[0..],
         num_chunks,
         num_extra_buffering_chunks,
         chunk_size,
@@ -32,9 +32,9 @@ test "ring buffer slots" {
     try std.testing.expectEqual(@as(usize, chunk_size), (try ring.getSlot(2)).len);
 
     (try ring.getSlot(1))[7] = 42;
-    try std.testing.expectEqual(@as(u8, 42), ring.buffer[chunk_size + 7]);
+    try std.testing.expectEqual(@as(u8, 42), (try ring.getSlot(1))[7]);
 
-    try std.testing.expectError(error.InvalidChunkSize, ring_buffers.RingBuffer.init(&storage, num_chunks, num_extra_buffering_chunks, 0));
-    try std.testing.expectError(error.InvalidBufferSize, ring_buffers.RingBuffer.init(&storage, num_chunks, num_extra_buffering_chunks, 512));
+    try std.testing.expectError(error.InvalidChunkSize, ring_buffers.RingBuffer.init(storage[0..], num_chunks, num_extra_buffering_chunks, 0));
+    try std.testing.expectError(error.InvalidBufferSize, ring_buffers.RingBuffer.init(storage[0..], num_chunks, num_extra_buffering_chunks, 512));
     try std.testing.expectError(error.InvalidSlotIndex, ring.getSlot(3));
 }

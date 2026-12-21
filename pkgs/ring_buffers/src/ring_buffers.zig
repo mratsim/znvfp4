@@ -6,21 +6,37 @@
 
 const std = @import("std");
 
+const SlotState = enum(u32) {
+    available,
+    wip,
+    ready,
+};
+
+/// Readiness metadata for the ringbuffer slots
+/// We keep them separated by a cache-line or two (64B on x86, 128B on ARM)
+/// to avoid hammering the same cache-line by both producers and the consumer
+/// align(128) means we don't need an explicit padding
+const SlotMeta = struct {
+    state: std.atomic.Value(SlotState) align(128) = .init(.available),
+};
+
 pub fn getRingBufferSize(
     num_chunks: usize,
     num_extra_buffering_chunks: usize,
     chunk_size: usize,
 ) usize {
-    return (num_chunks + num_extra_buffering_chunks) * chunk_size;
+    const num_slots = num_chunks + num_extra_buffering_chunks;
+    return num_slots * (@sizeOf(SlotMeta) + chunk_size);
 }
 
 pub const RingBuffer = struct {
+    slot_states: []SlotMeta,
     buffer: []u8,
     chunk_size: usize,
     num_slots: usize,
 
     pub fn init(
-        buffer: []u8,
+        buffer: []align(128) u8,
         num_chunks: usize,
         num_extra_buffering_chunks: usize,
         chunk_size: usize,
@@ -34,8 +50,15 @@ pub const RingBuffer = struct {
             return error.InvalidBufferSize;
         }
 
+        const meta_bytes = num_slots * @sizeOf(SlotMeta);
+        const slot_states: []SlotMeta = @ptrCast(@alignCast(buffer[0..meta_bytes]));
+        for (slot_states) |*meta| {
+            meta.* = .{};
+        }
+
         return .{
-            .buffer = buffer,
+            .slot_states = slot_states,
+            .buffer = buffer[meta_bytes..],
             .chunk_size = chunk_size,
             .num_slots = num_slots,
         };
