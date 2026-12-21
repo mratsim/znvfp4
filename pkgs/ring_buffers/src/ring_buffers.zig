@@ -5,6 +5,7 @@
 // -----------------------------------------------------------------------
 
 const std = @import("std");
+const Io = std.Io;
 
 const SlotState = enum(u32) {
     available,
@@ -20,6 +21,11 @@ const SlotMeta = struct {
     state: std.atomic.Value(SlotState) align(128) = .init(.available),
 };
 
+pub const Slot = struct {
+    index: usize,
+    view: []align(128) u8,
+};
+
 pub fn getRingBufferSize(
     num_chunks: usize,
     num_extra_buffering_chunks: usize,
@@ -30,10 +36,23 @@ pub fn getRingBufferSize(
 }
 
 pub const RingBuffer = struct {
+
+    // Lifecycle:
+    //
+    // Producers call
+    // - producerReserveBlocking -> Slot{ .index: usize, view: []slign(128) u8}
+    // - producerPublish
+
     slot_states: []SlotMeta,
-    buffer: []u8,
+    buffer: []align(128) u8,
     chunk_size: usize,
     num_slots: usize,
+    front: usize,
+    back: usize,
+    occupied: usize,
+    processed_len: usize,
+    consumed_len: usize,
+    free_slots: Io.Semaphore,
 
     pub fn init(
         buffer: []align(128) u8,
@@ -41,7 +60,7 @@ pub const RingBuffer = struct {
         num_extra_buffering_chunks: usize,
         chunk_size: usize,
     ) error{ InvalidChunkSize, InvalidBufferSize }!RingBuffer {
-        if (chunk_size == 0) {
+        if (chunk_size == 0 or chunk_size % 128 != 0) {
             return error.InvalidChunkSize;
         }
 
@@ -58,17 +77,107 @@ pub const RingBuffer = struct {
 
         return .{
             .slot_states = slot_states,
-            .buffer = buffer[meta_bytes..],
+            .buffer = @as([]align(128) u8, @alignCast(buffer[meta_bytes..])),
             .chunk_size = chunk_size,
             .num_slots = num_slots,
+            .front = 0,
+            .back = 0,
+            .occupied = 0,
+            .processed_len = 0,
+            .consumed_len = 0,
+            .free_slots = .{ .permits = num_slots },
         };
     }
 
-    pub fn getSlot(self: *const RingBuffer, index: usize) error{InvalidSlotIndex}![]u8 {
-        if (index >= self.num_slots) {
-            return error.InvalidSlotIndex;
+    /// Reserve a slot for writing in the ringbuffer.
+    /// We assume that all chunks besides the tail use the full chunk_size
+    pub fn producerReserveBlocking(
+        self: *RingBuffer,
+        io: Io,
+        chunk_len: usize,
+    ) (Io.Cancelable || error{InvalidChunkSize})!Slot {
+        if (chunk_len == 0 or chunk_len > self.chunk_size) {
+            return error.InvalidChunkSize;
         }
 
-        return self.buffer[index * self.chunk_size ..][0..self.chunk_size];
+        try self.free_slots.wait(io);
+
+        const slot_index = self.back;
+        const view: []align(128) u8 = @alignCast(self.buffer[slot_index * self.chunk_size ..][0..self.chunk_size]);
+
+        self.slot_states[slot_index].state.store(.wip, .release);
+        self.back = slot_index + 1;
+        if (self.back == self.num_slots) {
+            self.back = 0;
+        }
+        self.occupied += 1;
+        self.processed_len += chunk_len;
+
+        return .{
+            .index = slot_index,
+            .view = view,
+        };
+    }
+
+    pub fn producerPublish(self: *RingBuffer, io: Io, slot: Slot) void {
+        self.slot_states[slot.index].state.store(.ready, .release);
+        Io.futexWake(io, SlotState, &self.slot_states[slot.index].state.raw, 1);
+    }
+
+    pub fn consumerReadBlocking(
+        self: *RingBuffer,
+        io: Io,
+    ) Io.Cancelable![]const u8 {
+        const slot_index = self.front;
+        const state = &self.slot_states[slot_index].state;
+        while (true) {
+            const current = state.load(.acquire);
+            if (current == .ready) {
+                break;
+            }
+            try Io.futexWait(io, SlotState, &state.raw, current);
+        }
+
+        const cursor = self.consumed_len % self.chunk_size;
+        const remaining = self.processed_len - self.consumed_len;
+        const available = @min(self.chunk_size - cursor, remaining);
+        const view: []const u8 = self.buffer[slot_index * self.chunk_size ..][0..self.chunk_size];
+
+        return view[cursor..][0..available];
+    }
+
+    pub fn consumerFinish(
+        self: *RingBuffer,
+        io: Io,
+        consumed_bytes: usize,
+    ) error{ InternalErrorNotReady, InvalidConsumedBytes }!void {
+        const slot_index = self.front;
+        const state = &self.slot_states[slot_index].state;
+
+        // That shouldn't happen since consumerReadBlocking blocks until ready
+        if (state.load(.acquire) != .ready) {
+            return error.InternalErrorNotReady;
+        }
+
+        const cursor = self.consumed_len % self.chunk_size;
+        const remaining = self.processed_len - self.consumed_len;
+        const available = @min(self.chunk_size - cursor, remaining);
+        if (consumed_bytes > available) {
+            return error.InvalidConsumedBytes;
+        }
+
+        self.consumed_len += consumed_bytes;
+
+        // Ringbuffer slot has been fully consumed
+        // make it available to producers.
+        if (consumed_bytes == available) {
+            state.store(.available, .release);
+            self.front = slot_index + 1;
+            if (self.front == self.num_slots) {
+                self.front = 0;
+            }
+            self.occupied -= 1;
+            self.free_slots.post(io);
+        }
     }
 };
