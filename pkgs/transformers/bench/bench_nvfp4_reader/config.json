@@ -1,0 +1,10 @@
+{
+  "quantization_config": {
+    "quantized_layers": {
+      "nvfp4_weight": {
+        "quant_algo": "NVFP4",
+        "group_size": 16
+      }
+    }
+  }
+}

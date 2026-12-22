@@ -1,0 +1,8 @@
+{
+  "metadata": { "total_size": 2359300 },
+  "weight_map": {
+    "nvfp4_weight": "model.safetensors",
+    "nvfp4_weight_scale": "model.safetensors",
+    "nvfp4_weight_scale_2": "model.safetensors"
+  }
+}

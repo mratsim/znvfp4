@@ -1,0 +1,1 @@
+{"nvfp4_weight":{"dtype":"U8","shape":[1024,2048],"data_offsets":[0,2097152]},"nvfp4_weight_scale":{"dtype":"F8_E4M3","shape":[1024,256],"data_offsets":[2097152,2359296]},"nvfp4_weight_scale_2":{"dtype":"F32","shape":[1],"data_offsets":[2359296,2359300]}}
