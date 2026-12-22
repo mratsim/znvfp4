@@ -12,7 +12,7 @@ const tensors = @import("tensors");
 const safetensors = @import("safetensors");
 const layers = @import("layers.zig");
 const ring_buffers = @import("ring_buffers");
-const quant_nvfp4 = @import("quantizations/quant_nvfp4.zig");
+const quant_nvfp4_mt = @import("quantizations/quant_nvfp4_mt.zig");
 const quant_nvfp4_ref = @import("quantizations/quant_nvfp4_ref.zig");
 
 pub const QuantFormatKind = enum {
@@ -104,3 +104,22 @@ pub fn getDequantReaderRef(
     }
     return null;
 }
+
+pub fn getDequantMtReader(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    ring: *ring_buffers.MpscRingBuffer,
+    stc: *const safetensors.collections.SafetensorsCollection,
+    tensor_name: []const u8,
+    config: anytype,
+    options: ReaderOptions,
+) !?*quant_nvfp4_mt.NVFP4MtReader {
+    if (config.quantization_config) |quantization_config| {
+        if (!quantization_config.isNvfp4(tensor_name)) {
+            return null;
+        }
+        return quant_nvfp4_mt.NVFP4MtReader.init(allocator, io, ring, stc, tensor_name, options);
+    }
+    return null;
+}
+
