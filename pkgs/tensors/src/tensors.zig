@@ -35,14 +35,13 @@ pub const Dtype = enum(u8) {
     kFp32,
 };
 
-pub const BF16 = packed struct {
-    bits: u16,
-};
+pub const bf16 = @import("bf16.zig").bf16;
+pub const fp32_to_bf16 = @import("bf16.zig").fp32_to_bf16;
 
 fn dtypeFromElementType(comptime T: type) Dtype {
     return switch (T) {
         f16 => .kFp16,
-        BF16 => .kBf16,
+        bf16 => .kBf16,
         f32 => .kFp32,
         else => @compileError("unsupported tensor element type"),
     };
@@ -97,7 +96,6 @@ const LayoutBasic = struct {
         }
         return layout;
     }
-
 };
 
 // CuTe Layout Algebra
