@@ -21,7 +21,7 @@ const model_path = bench_dir ++ "/model.safetensors";
 const header_path = bench_dir ++ "/header.json";
 const config_path = bench_dir ++ "/config.json";
 
-const rows: usize = 1024;
+const rows: usize = 434028;
 const cols: usize = 4096;
 const output_bytes = rows * cols * @sizeOf(tensors.bf16);
 const total_blocks = rows * cols / 16;
@@ -29,7 +29,7 @@ const weight_bytes = total_blocks * 8;
 const scale_bytes = total_blocks;
 const input_bytes = weight_bytes + scale_bytes + @sizeOf(f32);
 
-const chunk_size: usize = 4096;
+const chunk_sizes = [_]usize{ 4096, 16384, 65536 };
 const num_extra_buffering_chunks: usize = 4;
 
 // PCIe bandwidth uses 128b/130b encoding: GT/s * lanes * 128/130 / 8
@@ -45,6 +45,7 @@ const Benchmark = struct {
     output: []u8,
     ring_storage: []align(ring_buffers.MemAlign) u8,
     num_workers: usize,
+    chunk_size: usize,
 };
 
 fn bench(
@@ -82,7 +83,7 @@ fn benchReader(ctx: *Benchmark) !void {
         ctx.ring_storage,
         ctx.num_workers,
         num_extra_buffering_chunks,
-        chunk_size,
+        ctx.chunk_size,
     );
     const reader = (try quantizations.getDequantMtReader(
         ctx.allocator,
@@ -175,7 +176,7 @@ pub fn main(init: std.process.Init) !void {
     const ring_storage = try allocator.alignedAlloc(
         u8,
         std.mem.Alignment.fromByteUnits(ring_buffers.MemAlign),
-        ring_buffers.getRingBufferSize(num_workers, num_extra_buffering_chunks, chunk_size),
+        ring_buffers.getRingBufferSize(num_workers, num_extra_buffering_chunks, chunk_sizes[chunk_sizes.len - 1]),
     );
     defer allocator.free(ring_storage);
 
@@ -188,26 +189,34 @@ pub fn main(init: std.process.Init) !void {
         .output = output,
         .ring_storage = ring_storage,
         .num_workers = num_workers,
+        .chunk_size = chunk_sizes[0],
     };
 
     try benchMemcpy(&ctx);
-    try benchReader(&ctx);
+    for (chunk_sizes) |chunk_size| {
+        ctx.chunk_size = chunk_size;
+        try benchReader(&ctx);
+    }
 
     try stdout.print("=== NVFP4MtReader throughput ({d} samples) ===\n", .{samples});
     try stdout.print("Tensor: [{d}, {d}] NVFP4 -> {d} BF16 bytes\n\n", .{ rows, cols, output_bytes });
 
     const memcpy_s = try bench(stdout, "memcpy", samples, output_bytes, &ctx, benchMemcpy);
-    const reader_s = try bench(stdout, "NVFP4MtReader", samples, output_bytes, &ctx, benchReader);
-    try stdout.print("\nMemcpy / NVFP4MtReader: {d:.2}x\n", .{reader_s / memcpy_s});
+    for (chunk_sizes) |chunk_size| {
+        ctx.chunk_size = chunk_size;
+        var label_buffer: [32]u8 = undefined;
+        const label = try std.fmt.bufPrint(&label_buffer, "NVFP4MtReader {d}", .{chunk_size});
+        const reader_s = try bench(stdout, label, samples, output_bytes, &ctx, benchReader);
+        const reader_throughput = @as(f64, @floatFromInt(input_bytes)) / reader_s / 1e9;
+        try stdout.print("  chunk {d}: Memcpy/NVFP4MtReader {d:.2}x, NVFP4MtReader throughput: {d:.3} GB/s\n", .{ chunk_size, reader_s / memcpy_s, reader_throughput });
+    }
 
     const expansion = @as(f64, @floatFromInt(output_bytes)) / @as(f64, @floatFromInt(input_bytes));
     const gen5_read_ms = @as(f64, @floatFromInt(input_bytes)) / (pcie_gen5_x4_gb_s * 1e9) * 1e3;
     const gen4_read_ms = @as(f64, @floatFromInt(input_bytes)) / (pcie_gen4_x4_gb_s * 1e9) * 1e3;
-    const reader_throughput = @as(f64, @floatFromInt(input_bytes)) / reader_s / 1e9;
     try stdout.print("\nNVMe PCIe reference\n", .{});
     try stdout.print("--------------------\n", .{});
     try stdout.print("NVFP4 input bytes {d}, BF16 output bytes {d} (expansion {d:.2}x)\n", .{ input_bytes, output_bytes, expansion });
     try stdout.print("PCIe Gen5 x4:{d:>8.3} GB/s raw  {d:>7.3} ms/tensor  {d:>7.2} GB/s BF16 equiv\n", .{ pcie_gen5_x4_gb_s, gen5_read_ms, pcie_gen5_x4_gb_s * expansion });
     try stdout.print("PCIe Gen4 x4:{d:>8.3} GB/s raw  {d:>7.3} ms/tensor  {d:>7.2} GB/s BF16 equiv\n", .{ pcie_gen4_x4_gb_s, gen4_read_ms, pcie_gen4_x4_gb_s * expansion });
-    try stdout.print("NVFP4MtReader throughput: {d:.3} GB/s\n", .{reader_throughput});
 }
