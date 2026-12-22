@@ -7,6 +7,8 @@
 const std = @import("std");
 const Io = std.Io;
 
+pub const MemAlign = 128;
+
 const SlotState = enum(u32) {
     available,
     wip,
@@ -16,14 +18,14 @@ const SlotState = enum(u32) {
 /// Readiness metadata for the ringbuffer slots
 /// We keep them separated by a cache-line or two (64B on x86, 128B on ARM)
 /// to avoid hammering the same cache-line by both producers and the consumer
-/// align(128) means we don't need an explicit padding
+/// align(MemAlign) means we don't need an explicit padding
 const SlotMeta = struct {
-    state: std.atomic.Value(SlotState) align(128) = .init(.available),
+    state: std.atomic.Value(SlotState) align(MemAlign) = .init(.available),
 };
 
 pub const Slot = struct {
     index: usize,
-    view: []align(128) u8,
+    view: []align(MemAlign) u8,
 };
 
 pub fn getRingBufferSize(
@@ -39,40 +41,43 @@ pub fn getRingBufferSize(
 /// Lifecycle:
 ///
 /// Producers call
-/// - producerReserveBlocking -> Slot{ .index: usize, view: []align(128) u8}
-/// - producerPublish(Slot)
+/// - producerReserveBlocking -> Slot{ .index: usize, view: []align(MemAlign) u8}
+/// - producerCommit(Slot)
+/// - producerFinalize
 ///
 /// Consumer call
-/// - consumerReadBlocking -> []u8
-/// - consumerFinish(consumedBytes)
+/// - consumerReadBlocking -> []u8 (or error.EndOfStream after producerFinalize)
+/// - consumerCommit(consumedBytes)
 ///
 /// consumerReadBlocking awaits until a producer publishes the next slot
 /// producerReserveBlocking awaits until a consumer finish reading the next slot
 pub const MpscRingBuffer = struct {
     slot_states: []SlotMeta,
-    buffer: []align(128) u8,
+    buffer: []align(MemAlign) u8,
     chunk_size: usize,
     num_slots: usize,
 
     // Consumer cacheline
-    front: usize align(128),
+    front: usize align(MemAlign),
     consumed_len: usize,
 
     // Shared cacheline
-    free_slots: Io.Semaphore align(128),
+    free_slots: Io.Semaphore align(MemAlign),
     occupied: std.atomic.Value(usize),
     processed_len: std.atomic.Value(usize),
+    producer_finalized: std.atomic.Value(bool),
+    wake_epoch: std.atomic.Value(u32),
 
     // Producer cache-line
-    back: std.atomic.Value(usize) align(128),
+    back: std.atomic.Value(usize) align(MemAlign),
 
     pub fn init(
-        buffer: []align(128) u8,
+        buffer: []align(MemAlign) u8,
         num_chunks: usize,
         num_extra_buffering_chunks: usize,
         chunk_size: usize,
     ) error{ InvalidChunkSize, InvalidBufferSize }!MpscRingBuffer {
-        if (chunk_size == 0 or chunk_size % 128 != 0) {
+        if (chunk_size == 0 or chunk_size % MemAlign != 0) {
             return error.InvalidChunkSize;
         }
 
@@ -89,7 +94,7 @@ pub const MpscRingBuffer = struct {
 
         return .{
             .slot_states = slot_states,
-            .buffer = @as([]align(128) u8, @alignCast(buffer[meta_bytes..])),
+            .buffer = @as([]align(MemAlign) u8, @alignCast(buffer[meta_bytes..])),
             .chunk_size = chunk_size,
             .num_slots = num_slots,
             .front = 0,
@@ -97,18 +102,25 @@ pub const MpscRingBuffer = struct {
             .free_slots = .{ .permits = num_slots },
             .occupied = .init(0),
             .processed_len = .init(0),
+            .producer_finalized = .init(false),
+            .wake_epoch = .init(0),
             .back = .init(0),
         };
     }
 
     /// Reserve a slot for writing in the ringbuffer.
     /// We assume that all chunks besides the tail use the full chunk_size
+    /// i.e. 0 < cur_chunk_len <= chunk_size
     pub fn producerReserveBlocking(
         self: *MpscRingBuffer,
         io: Io,
-        chunk_len: usize,
-    ) (Io.Cancelable || error{InvalidChunkSize})!Slot {
-        if (chunk_len == 0 or chunk_len > self.chunk_size) {
+        cur_chunk_len: usize,
+    ) (Io.Cancelable || error{ InvalidChunkSize, Finalized })!Slot {
+        if (self.producer_finalized.load(.acquire)) {
+            return error.Finalized;
+        }
+        const in_range = 0 < cur_chunk_len and cur_chunk_len <= self.chunk_size;
+        if (!in_range) {
             return error.InvalidChunkSize;
         }
 
@@ -116,11 +128,11 @@ pub const MpscRingBuffer = struct {
 
         const ticket = self.back.fetchAdd(1, .acq_rel);
         const slot_index = ticket % self.num_slots;
-        const view: []align(128) u8 = @alignCast(self.buffer[slot_index * self.chunk_size ..][0..self.chunk_size]);
+        const view: []align(MemAlign) u8 = @alignCast(self.buffer[slot_index * self.chunk_size ..][0..self.chunk_size]);
 
         self.slot_states[slot_index].state.store(.wip, .release);
         _ = self.occupied.fetchAdd(1, .monotonic);
-        _ = self.processed_len.fetchAdd(chunk_len, .monotonic);
+        _ = self.processed_len.fetchAdd(cur_chunk_len, .monotonic);
 
         return .{
             .index = slot_index,
@@ -128,23 +140,34 @@ pub const MpscRingBuffer = struct {
         };
     }
 
-    pub fn producerPublish(self: *MpscRingBuffer, io: Io, slot: Slot) void {
+    pub fn producerCommit(self: *MpscRingBuffer, io: Io, slot: Slot) void {
         self.slot_states[slot.index].state.store(.ready, .release);
-        Io.futexWake(io, SlotState, &self.slot_states[slot.index].state.raw, 1);
+        _ = self.wake_epoch.fetchAdd(1, .release);
+        Io.futexWake(io, u32, &self.wake_epoch.raw, 1);
+    }
+
+    pub fn producerFinalize(self: *MpscRingBuffer, io: Io) void {
+        self.producer_finalized.store(true, .release);
+        _ = self.wake_epoch.fetchAdd(1, .release);
+        Io.futexWake(io, u32, &self.wake_epoch.raw, 1);
     }
 
     pub fn consumerReadBlocking(
         self: *MpscRingBuffer,
         io: Io,
-    ) Io.Cancelable![]const u8 {
+    ) (Io.Cancelable || error{EndOfStream})![]const u8 {
         const slot_index = self.front;
         const state = &self.slot_states[slot_index].state;
         while (true) {
+            const epoch = self.wake_epoch.load(.acquire);
             const current = state.load(.acquire);
             if (current == .ready) {
                 break;
             }
-            try Io.futexWait(io, SlotState, &state.raw, current);
+            if (self.producer_finalized.load(.acquire) and self.consumed_len == self.processed_len.load(.monotonic)) {
+                return error.EndOfStream;
+            }
+            try Io.futexWait(io, u32, &self.wake_epoch.raw, epoch);
         }
 
         const cursor = self.consumed_len % self.chunk_size;
@@ -156,7 +179,7 @@ pub const MpscRingBuffer = struct {
         return view[cursor..][0..available];
     }
 
-    pub fn consumerFinish(
+    pub fn consumerCommit(
         self: *MpscRingBuffer,
         io: Io,
         consumed_bytes: usize,

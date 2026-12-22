@@ -19,7 +19,7 @@ test "ring buffer slots and transfer" {
     );
     try std.testing.expectEqual(@as(usize, 1152), total_size);
 
-    var storage: [1152]u8 align(128) = undefined;
+    var storage: [1152]u8 align(ring_buffers.MemAlign) = undefined;
     var ring = try ring_buffers.MpscRingBuffer.init(
         storage[0..],
         num_chunks,
@@ -41,17 +41,17 @@ test "ring buffer slots and transfer" {
     slot.view[0] = 1;
     slot.view[10] = 2;
     slot.view[255] = 3;
-    ring.producerPublish(io, slot);
+    ring.producerCommit(io, slot);
 
     const front = try ring.consumerReadBlocking(io);
     try std.testing.expectEqual(chunk_size, front.len);
     try std.testing.expectEqual(@as(u8, 1), front[0]);
-    try ring.consumerFinish(io, 10); // Simulate consuming 10 bytes
+    try ring.consumerCommit(io, 10); // Simulate consuming 10 bytes
 
     const rest = try ring.consumerReadBlocking(io);
     try std.testing.expectEqual(chunk_size - 10, rest.len); // consume the rest 256-10 bytes
     try std.testing.expectEqual(@as(u8, 2), rest[0]);
     try std.testing.expectEqual(@as(u8, 3), rest[chunk_size - 10 - 1]);
-    try std.testing.expectError(error.InvalidConsumedBytes, ring.consumerFinish(io, rest.len + 1));
-    try ring.consumerFinish(io, rest.len);
+    try std.testing.expectError(error.InvalidConsumedBytes, ring.consumerCommit(io, rest.len + 1));
+    try ring.consumerCommit(io, rest.len);
 }
