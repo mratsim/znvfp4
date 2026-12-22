@@ -20,7 +20,6 @@
 const std = @import("std");
 const tensors = @import("tensors");
 const safetensors = @import("safetensors");
-const quantizations = @import("../quantizations.zig");
 
 // From modelopt/torch/quantization/qtensor/nvfp4_tensor.py
 // This applies to both MXFP4 and NVFP4
@@ -93,9 +92,8 @@ pub fn dequantize_nvfp4(
 /// NVFP4 reader
 ///
 /// Assumes output BF16
-pub const NVFP4Reader = struct {
+pub const NVFP4RefReader = struct {
     interface: std.Io.Reader,
-    allocator: std.mem.Allocator,
 
     // Consumer
     cur_chunk_consumer_pos: usize,
@@ -115,36 +113,31 @@ pub const NVFP4Reader = struct {
     global_scale: f32,
 
     pub fn init(
-        allocator: std.mem.Allocator,
         stc: *const safetensors.collections.SafetensorsCollection,
         tensor_name: []const u8,
-        options: quantizations.ReaderOptions,
-    ) !?NVFP4Reader {
-        const scale_name = try std.fmt.allocPrint(allocator, "{s}_scale", .{tensor_name});
-        defer allocator.free(scale_name);
-        const scale2_name = try std.fmt.allocPrint(allocator, "{s}_scale_2", .{tensor_name});
-        defer allocator.free(scale2_name);
+        chunk_buffer: []tensors.bf16,
+    ) !?NVFP4RefReader {
+        const chunk_size = chunk_buffer.len * @sizeOf(tensors.bf16);
+        if (chunk_size == 0 or chunk_size % 32 != 0) {
+            return error.InvalidChunkSize;
+        }
 
         const weight = stc.getMmapView(tensor_name) orelse {
             return null;
         };
-        const block_scales = stc.getMmapView(scale_name) orelse {
+        // Small hack, we assume the buffer is large enough to store tensor names
+        const name_buffer = std.mem.sliceAsBytes(chunk_buffer);
+        const block_scales = stc.getMmapView(try std.fmt.bufPrint(name_buffer, "{s}_scale", .{tensor_name})) orelse {
             return null;
         };
-        const global_scale_bytes = stc.getMmapView(scale2_name) orelse {
+        const global_scale_bytes = stc.getMmapView(try std.fmt.bufPrint(name_buffer, "{s}_scale_2", .{tensor_name})) orelse {
             return null;
         };
         if (global_scale_bytes.len != 4) {
             return null;
         }
 
-        if (options.chunk_size == 0 or options.chunk_size % 32 != 0) {
-            return error.InvalidChunkSize;
-        }
-
         const global_scale: f32 = @bitCast(std.mem.readInt(u32, global_scale_bytes[0..4], .little));
-        const chunk_buffer = try allocator.alloc(tensors.bf16, options.chunk_size / 2);
-        errdefer allocator.free(chunk_buffer);
 
         return .{
             .interface = .{
@@ -153,12 +146,11 @@ pub const NVFP4Reader = struct {
                 .seek = 0,
                 .end = 0,
             },
-            .allocator = allocator,
             .weight = weight,
             .block_scales = block_scales,
             .global_scale = global_scale,
             .total_blocks = block_scales.len,
-            .chunk_size = options.chunk_size,
+            .chunk_size = chunk_size,
             .chunk_buffer = chunk_buffer,
             .cur_block = 0,
             .cur_chunk_producer_pos = 0,
@@ -166,16 +158,12 @@ pub const NVFP4Reader = struct {
         };
     }
 
-    pub fn deinit(self: *NVFP4Reader) void {
-        self.allocator.free(self.chunk_buffer);
-    }
-
     fn stream(
         r: *std.Io.Reader,
         w: *std.Io.Writer,
         limit: std.Io.Limit,
     ) std.Io.Reader.StreamError!usize {
-        const self: *NVFP4Reader = @alignCast(@fieldParentPtr("interface", r));
+        const self: *NVFP4RefReader = @alignCast(@fieldParentPtr("interface", r));
         if (limit == .nothing) {
             return 0;
         }

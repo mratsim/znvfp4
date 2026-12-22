@@ -11,6 +11,8 @@ const std = @import("std");
 const tensors = @import("tensors");
 const safetensors = @import("safetensors");
 const layers = @import("layers.zig");
+const ring_buffers = @import("ring_buffers");
+const quant_nvfp4 = @import("quantizations/quant_nvfp4.zig");
 const quant_nvfp4_ref = @import("quantizations/quant_nvfp4_ref.zig");
 
 pub const QuantFormatKind = enum {
@@ -80,7 +82,7 @@ pub const QuantizationConfig = struct {
 };
 
 pub const ReaderOptions = struct {
-    chunk_size: usize = 4096,
+    num_workers: ?usize = null,
     deploy_dtype: tensors.Dtype = .kBf16,
 };
 
@@ -88,18 +90,17 @@ pub const ReaderOptions = struct {
 ///
 /// At the moment this is specialized for NVFP4 and ignores other tensors for simplicity
 /// dequantization is done at load time instead of on-the-fly during FFN / attention
-pub fn getDequantReader(
-    allocator: std.mem.Allocator,
+pub fn getDequantReaderRef(
     stc: *const safetensors.collections.SafetensorsCollection,
     tensor_name: []const u8,
     config: anytype,
-    options: ReaderOptions,
-) !?quant_nvfp4_ref.NVFP4Reader {
+    chunk_buffer: []tensors.bf16,
+) !?quant_nvfp4_ref.NVFP4RefReader {
     if (config.quantization_config) |quantization_config| {
         if (!quantization_config.isNvfp4(tensor_name)) {
             return null;
         }
-        return quant_nvfp4_ref.NVFP4Reader.init(allocator, stc, tensor_name, options);
+        return quant_nvfp4_ref.NVFP4RefReader.init(stc, tensor_name, chunk_buffer);
     }
     return null;
 }
