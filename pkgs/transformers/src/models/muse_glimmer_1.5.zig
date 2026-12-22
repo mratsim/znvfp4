@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const layers = @import("../layers.zig");
+const quantizations = @import("../quantizations.zig");
 
 pub const AttentionKind = enum {
     sliding_attention,
@@ -25,26 +26,20 @@ pub const MuseGlimmerConfig = struct {
     output_multiplier: f64,
     layer_types: []AttentionKind,
     layer_rope_theta: []f64,
+    quantization_config: ?quantizations.QuantizationConfig = null,
 
     const RawConfig = struct {
         text_config: MuseGlimmerConfig,
+        quantization_config: ?quantizations.QuantizationConfig = null,
     };
 
     pub fn parse(allocator: std.mem.Allocator, reader: *std.Io.Reader) !MuseGlimmerConfig {
         var json_reader = std.json.Reader.init(allocator, reader);
         defer json_reader.deinit();
 
-        var parsed = try std.json.parseFromTokenSource(
-            RawConfig,
-            allocator,
-            &json_reader,
-            .{.ignore_unknown_fields = true}
-        );
-        defer parsed.deinit();
-
-        var config = parsed.value.text_config;
-        config.layer_types = try allocator.dupe(AttentionKind, config.layer_types);
-        config.layer_rope_theta = try allocator.dupe(f64, config.layer_rope_theta);
+        const parsed = try std.json.parseFromTokenSourceLeaky(RawConfig, allocator, &json_reader, .{ .ignore_unknown_fields = true });
+        var config = parsed.text_config;
+        config.quantization_config = parsed.quantization_config;
         return config;
     }
 };
@@ -74,6 +69,9 @@ pub const MuseGlimmerModel = struct {
         self.norm.weight.deinit();
         self.lm_head.weight.deinit();
         self.self_allocator.free(self.layers);
+        if (self.config.quantization_config) |*quantization_config| {
+            quantization_config.deinit(self.self_allocator);
+        }
         self.self_allocator.free(self.config.layer_types);
         self.self_allocator.free(self.config.layer_rope_theta);
         self.self_allocator.destroy(self);

@@ -46,3 +46,40 @@ pub fn QuantLoaders(comptime Engine: type) type {
         deploy_dtype: tensors.Dtype,
     };
 }
+
+pub const QuantAlgo = enum {
+    NVFP4,
+    W4A16_NVFP4,
+    MXFP8,
+};
+
+pub const LayerQuant = struct {
+    quant_algo: QuantAlgo,
+    group_size: usize,
+};
+
+pub const QuantizationConfig = struct {
+    quantized_layers: std.json.ArrayHashMap(LayerQuant),
+
+    pub fn deinit(self: *QuantizationConfig, allocator: std.mem.Allocator) void {
+        for (self.quantized_layers.map.keys()) |key| allocator.free(key);
+        self.quantized_layers.map.deinit(allocator);
+    }
+
+    pub fn isNvfp4(self: *const QuantizationConfig, tensor_name: []const u8) bool {
+        const quantized_layers = self.quantized_layers.map;
+
+        // config.json has "model.language_model.layers.0.mlp.gate_proj"
+        // safetensor metadata has "model.language_model.layers.0.mlp.gate_proj.weight"
+        var layer = quantized_layers.get(tensor_name);
+        if (layer == null and std.mem.endsWith(u8, tensor_name, ".weight")) {
+            layer = quantized_layers.get(tensor_name[0 .. tensor_name.len - ".weight".len]);
+        }
+        if (layer == null) {
+            return false;
+        }
+        const quant = layer.?.quant_algo;
+        return quant == .NVFP4 or quant == .W4A16_NVFP4;
+    }
+};
+

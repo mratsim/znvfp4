@@ -155,7 +155,7 @@ pub fn product(shape: []const usize) usize {
 /// - Contiguity (not specified but enforced by reference impl)
 /// - No overlap
 /// - No incomplete reads or read past the file
-pub fn validateOffsets(tensors: []const TensorInfo, data_section_size: usize) OffsetError!void {
+fn validateOffsets(tensors: []const TensorInfo, data_section_size: usize) OffsetError!void {
     var cur: usize = 0;
     for (tensors) |info| {
         const start = info.data_offsets[0];
