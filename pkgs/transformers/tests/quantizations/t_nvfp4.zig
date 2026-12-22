@@ -1,0 +1,61 @@
+// ZNVFP4
+// Copyright (c) 2026 Mamy André-Ratsimbazafy
+
+// NVFP4 dequantization reader test
+//
+// Run from repo root:
+//   zig test --dep transformers --dep tensors --dep safetensors -Mroot=pkgs/transformers/tests/quantizations/t_nvfp4.zig --dep tensors --dep safetensors -Mtransformers=pkgs/transformers/src/transformers.zig -Msafetensors=pkgs/safetensors/src/safetensors.zig -Mtensors=pkgs/tensors/src/tensors.zig
+
+const std = @import("std");
+const Io = std.Io;
+const safetensors = @import("safetensors");
+const transformers = @import("transformers");
+const quantizations = transformers.quantizations;
+
+const DummyModel = struct {
+    quantization_config: ?quantizations.QuantizationConfig = null,
+};
+
+test "NVFP4 dequant std.Io.Reader" {
+    const allocator = std.testing.allocator;
+    var threaded: Io.Threaded = .init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var collection = try safetensors.collections.SafetensorsCollection.open(
+        allocator,
+        io,
+        "pkgs/transformers/tests/fixtures/nvfp4_blocks",
+    );
+    defer collection.deinit(io);
+
+    const config_file = try std.Io.Dir.cwd().openFile(
+        io,
+        "pkgs/transformers/tests/fixtures/nvfp4_blocks/config.json",
+        .{},
+    );
+    defer config_file.close(io);
+    const config_buffer = try allocator.alloc(u8, 4096);
+    defer allocator.free(config_buffer);
+    var config_file_reader = config_file.reader(io, config_buffer);
+    var json_reader = std.json.Reader.init(allocator, &config_file_reader.interface);
+    defer json_reader.deinit();
+    const parsed_config = try std.json.parseFromTokenSource(DummyModel, allocator, &json_reader, .{ .ignore_unknown_fields = true });
+    defer parsed_config.deinit();
+
+    var reader = (try quantizations.getDequantReader(
+        allocator,
+        &collection,
+        "nvfp4_weight",
+        parsed_config.value,
+        .{ .chunk_size = 96 },
+    )) orelse @panic("missing tensor: nvfp4_weight");
+    defer reader.deinit();
+
+    const expected = collection.getMmapView("nvfp4_weight_dequant_bf16") orelse @panic("missing tensor: nvfp4_weight_dequant_bf16");
+    const output = try allocator.alloc(u8, expected.len);
+    defer allocator.free(output);
+
+    try reader.interface.readSliceAll(output);
+    try std.testing.expectEqualSlices(u8, expected, output);
+}

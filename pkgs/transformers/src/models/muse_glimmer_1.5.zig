@@ -33,18 +33,18 @@ pub const MuseGlimmerConfig = struct {
         quantization_config: ?quantizations.QuantizationConfig = null,
     };
 
-    pub fn parse(allocator: std.mem.Allocator, reader: *std.Io.Reader) !MuseGlimmerConfig {
+    pub fn parse(allocator: std.mem.Allocator, reader: *std.Io.Reader) !std.json.Parsed(MuseGlimmerConfig) {
         var json_reader = std.json.Reader.init(allocator, reader);
         defer json_reader.deinit();
 
-        const parsed = try std.json.parseFromTokenSourceLeaky(RawConfig, allocator, &json_reader, .{ .ignore_unknown_fields = true });
-        var config = parsed.text_config;
-        config.quantization_config = parsed.quantization_config;
-        return config;
+        const parsed = try std.json.parseFromTokenSource(RawConfig, allocator, &json_reader, .{ .ignore_unknown_fields = true });
+        var config = parsed.value.text_config;
+        config.quantization_config = parsed.value.quantization_config;
+        return .{ .arena = parsed.arena, .value = config };
     }
 };
 pub const MuseGlimmerModel = struct {
-    config: MuseGlimmerConfig,
+    config: std.json.Parsed(MuseGlimmerConfig),
     embed_tokens: layers.Embedding,
     layers: []layers.SandwichDecoderLayer,
     norm: layers.RMSNorm,
@@ -68,12 +68,8 @@ pub const MuseGlimmerModel = struct {
         }
         self.norm.weight.deinit();
         self.lm_head.weight.deinit();
+        self.config.deinit();
         self.self_allocator.free(self.layers);
-        if (self.config.quantization_config) |*quantization_config| {
-            quantization_config.deinit(self.self_allocator);
-        }
-        self.self_allocator.free(self.config.layer_types);
-        self.self_allocator.free(self.config.layer_rope_theta);
         self.self_allocator.destroy(self);
     }
 };

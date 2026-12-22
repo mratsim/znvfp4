@@ -11,6 +11,7 @@ const std = @import("std");
 const tensors = @import("tensors");
 const safetensors = @import("safetensors");
 const layers = @import("layers.zig");
+const quant_nvfp4 = @import("quantizations/quant_nvfp4.zig");
 
 pub const QuantFormatKind = enum {
     qBf16,
@@ -30,12 +31,12 @@ pub fn QuantLoaders(comptime Engine: type) type {
     return struct {
         linear: *const fn (
             engine: Engine,
-            view: *const safetensors.collections.SafetensorsCollection,
+            stc: *const safetensors.collections.SafetensorsCollection,
             prefix: []const u8,
         ) LoadError!layers.Linear,
         lm_head: *const fn (
             engine: Engine,
-            view: *const safetensors.collections.SafetensorsCollection,
+            stc: *const safetensors.collections.SafetensorsCollection,
         ) LoadError!layers.LMHead,
 
         /// Model runtime dtype. This is important for example
@@ -61,11 +62,6 @@ pub const LayerQuant = struct {
 pub const QuantizationConfig = struct {
     quantized_layers: std.json.ArrayHashMap(LayerQuant),
 
-    pub fn deinit(self: *QuantizationConfig, allocator: std.mem.Allocator) void {
-        for (self.quantized_layers.map.keys()) |key| allocator.free(key);
-        self.quantized_layers.map.deinit(allocator);
-    }
-
     pub fn isNvfp4(self: *const QuantizationConfig, tensor_name: []const u8) bool {
         const quantized_layers = self.quantized_layers.map;
 
@@ -83,3 +79,27 @@ pub const QuantizationConfig = struct {
     }
 };
 
+pub const ReaderOptions = struct {
+    chunk_size: usize = 4096,
+    deploy_dtype: tensors.Dtype = .kBf16,
+};
+
+/// Get a std.io.Reader
+///
+/// At the moment this is specialized for NVFP4 and ignores other tensors for simplicity
+/// dequantization is done at load time instead of on-the-fly during FFN / attention
+pub fn getDequantReader(
+    allocator: std.mem.Allocator,
+    stc: *const safetensors.collections.SafetensorsCollection,
+    tensor_name: []const u8,
+    config: anytype,
+    options: ReaderOptions,
+) !?quant_nvfp4.NVFP4Reader {
+    if (config.quantization_config) |quantization_config| {
+        if (!quantization_config.isNvfp4(tensor_name)) {
+            return null;
+        }
+        return quant_nvfp4.NVFP4Reader.init(allocator, stc, tensor_name, options);
+    }
+    return null;
+}

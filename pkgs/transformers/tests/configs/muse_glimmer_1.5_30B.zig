@@ -11,7 +11,7 @@ const transformers = @import("transformers");
 const MuseGlimmerConfig = transformers.muse_glimmer.MuseGlimmerConfig;
 const AttentionKind = transformers.muse_glimmer.AttentionKind;
 
-test "muse glimmer config parsing" {
+test "Muse Glimmer config parsing" {
     // We test pull-based stream readers chaining:
     //   File.Reader -> zstd.Decompress -> std.json.Reader
     // with fixed stack buffers
@@ -36,9 +36,9 @@ test "muse glimmer config parsing" {
         .{ .window_len = window_len }
     );
 
-    const config = try MuseGlimmerConfig.parse(allocator, &zstd_stream.reader);
-    defer allocator.free(config.layer_types);
-    defer allocator.free(config.layer_rope_theta);
+    const parsed_config = try MuseGlimmerConfig.parse(allocator, &zstd_stream.reader);
+    defer parsed_config.deinit();
+    const config = parsed_config.value;
 
     try std.testing.expectEqual(@as(usize, 6656), config.hidden_size);
     try std.testing.expectEqual(@as(usize, 52), config.num_hidden_layers);

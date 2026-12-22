@@ -5,6 +5,8 @@
 
 const std = @import("std");
 
+pub const collections = @import("collections.zig");
+
 // ############################################################
 //
 //                Error model

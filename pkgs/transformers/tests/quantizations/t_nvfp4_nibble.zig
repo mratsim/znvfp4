@@ -11,7 +11,7 @@ const safetensors = @import("safetensors");
 const tensors = @import("tensors");
 const quant_nvfp4 = @import("transformers").quant_nvfp4;
 
-test "NVFP4 nibble dequantization from fixture" {
+test "NVFP4 nibble dequantization" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
 
