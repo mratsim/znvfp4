@@ -9,7 +9,7 @@
 const std = @import("std");
 const safetensors = @import("safetensors");
 const tensors = @import("tensors");
-const quant_nvfp4 = @import("transformers").quant_nvfp4;
+const quant_nvfp4_ref = @import("transformers").quant_nvfp4_ref;
 
 test "NVFP4 nibble dequantization" {
     const allocator = std.testing.allocator;
@@ -29,7 +29,7 @@ test "NVFP4 nibble dequantization" {
     const expected_view = st.getMmapView("nvfp4_weight_dequant_bf16") orelse @panic("missing tensor: nvfp4_weight_dequant_bf16");
 
     var out: [16]tensors.bf16 = undefined;
-    quant_nvfp4.dequantize_nvfp4_nibble(&out, weight, block_scale_view[0], global_scale);
+    quant_nvfp4_ref.dequantize_nvfp4_nibble(&out, weight, block_scale_view[0], global_scale);
 
     for (out, 0..) |computed, i| {
         const expected = std.mem.readInt(u16, expected_view[i * 2 ..][0..2], .little);

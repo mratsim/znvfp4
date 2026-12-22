@@ -11,7 +11,7 @@ const std = @import("std");
 const tensors = @import("tensors");
 const safetensors = @import("safetensors");
 const layers = @import("layers.zig");
-const quant_nvfp4 = @import("quantizations/quant_nvfp4.zig");
+const quant_nvfp4_ref = @import("quantizations/quant_nvfp4_ref.zig");
 
 pub const QuantFormatKind = enum {
     qBf16,
@@ -94,12 +94,12 @@ pub fn getDequantReader(
     tensor_name: []const u8,
     config: anytype,
     options: ReaderOptions,
-) !?quant_nvfp4.NVFP4Reader {
+) !?quant_nvfp4_ref.NVFP4Reader {
     if (config.quantization_config) |quantization_config| {
         if (!quantization_config.isNvfp4(tensor_name)) {
             return null;
         }
-        return quant_nvfp4.NVFP4Reader.init(allocator, stc, tensor_name, options);
+        return quant_nvfp4_ref.NVFP4Reader.init(allocator, stc, tensor_name, options);
     }
     return null;
 }

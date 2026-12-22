@@ -74,14 +74,14 @@ pub fn dequantize_nvfp4(
 ) void {
     // In practice I am unaware of any LLM where the innermost dimension is not a multiple of 16
     if (out.len % 16 != 0) {
-        @panic("quant_nvfp4.zig: out length must be a multiple of 16");
+        @panic("quant_nvfp4_ref.zig: out length must be a multiple of 16");
     }
     const num_blocks = out.len / 16;
     if (weight_fp4_e2m1.len != num_blocks * 8) {
-        @panic("quant_nvfp4.zig: weight length must be 8 bytes per 16-element block");
+        @panic("quant_nvfp4_ref.zig: weight length must be 8 bytes per 16-element block");
     }
     if (block_scales.len != num_blocks) {
-        @panic("quant_nvfp4.zig: block scales length must be 1 byte per 16-element block");
+        @panic("quant_nvfp4_ref.zig: block scales length must be 1 byte per 16-element block");
     }
     for (0..num_blocks) |block_idx| {
         const block_out: *[16]tensors.bf16 = out[block_idx * 16 ..][0..16];
