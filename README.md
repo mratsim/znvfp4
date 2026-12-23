@@ -59,6 +59,7 @@ Some code is largely adapted from:
     - https://github.com/mratsim/tattletale/blob/921bbb1/workspace/tensorcery/DESIGN.md
   - https://github.com/mratsim/tattletale/blob/921bbb1/workspace/transformers/src/layers/decoder_layers.nim#L259-L284
   - https://github.com/mratsim/tattletale/tree/921bbb1/workspace/transformers/src/models
+- https://gitlab.com/libeigen/eigen/-/blob/master/Eigen/src/Core/arch/Default/BFloat16.h?ref_type=heads#L507-698
 - https://github.com/mratsim/constantine (Dual license MIT / Apache-2.0)
     - https://github.com/mratsim/constantine/blob/fef3be6/constantine/platforms/isa_x86/cpudetect_x86.nim
     - https://github.com/mratsim/constantine/blob/fef3be6/benchmarks-threadpool/fibonacci/threadpool_fib.nim
