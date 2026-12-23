@@ -23,7 +23,7 @@ const safetensors = @import("safetensors");
 
 // From modelopt/torch/quantization/qtensor/nvfp4_tensor.py
 // This applies to both MXFP4 and NVFP4
-const fp4_e2m1_dequant_LUT: [16]f32 = .{
+pub const fp4_e2m1_dequant_LUT: [16]f32 = .{
     0.0,  0.5,  1.0,  1.5,  2.0,  3.0,  4.0,  6.0,
     -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0,
 };
@@ -34,7 +34,7 @@ const fp4_e2m1_dequant_LUT: [16]f32 = .{
 // Fp8 formats for deep learning
 // Nvidia,m Arm, Intel, 2022
 // https://arxiv.org/pdf/2209.05433
-fn fp8_e4m3fn_to_fp32(byte: u8) f32 {
+pub fn fp8_e4m3fn_to_fp32(byte: u8) f32 {
     const sign = @as(u32, byte & 0x80) << 24;
     const exp = @as(u32, byte >> 3) & 0x0F;
     const man = @as(u32, byte & 0x07);
