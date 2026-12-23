@@ -1,10 +1,10 @@
 // ZNVFP4
 // Copyright (c) 2026 Mamy André-Ratsimbazafy
 
-// NVFP4 reference reader test
+// NVFP4 serial readers test
 //
 // Run from repo root:
-//   zig test --dep transformers --dep tensors --dep safetensors -Mroot=pkgs/transformers/tests/quantizations/t_nvfp4_ref.zig --dep tensors --dep safetensors --dep ring_buffers -Mtransformers=pkgs/transformers/src/transformers.zig -Mring_buffers=pkgs/ring_buffers/src/mpsc_ring_buffers.zig -Msafetensors=pkgs/safetensors/src/safetensors.zig -Mtensors=pkgs/tensors/src/tensors.zig
+//   zig test --dep transformers --dep tensors --dep safetensors -Mroot=pkgs/transformers/tests/quantizations/t_nvfp4_serial.zig --dep tensors --dep safetensors --dep ring_buffers -Mtransformers=pkgs/transformers/src/transformers.zig -Mring_buffers=pkgs/ring_buffers/src/mpsc_ring_buffers.zig -Msafetensors=pkgs/safetensors/src/safetensors.zig -Mtensors=pkgs/tensors/src/tensors.zig
 
 const std = @import("std");
 const Io = std.Io;
@@ -17,7 +17,7 @@ const DummyModel = struct {
     quantization_config: ?quantizations.QuantizationConfig = null,
 };
 
-test "NVFP4 reference dequant std.Io.Reader" {
+pub fn testNvfp4SerialReader(comptime getReader: anytype) !void {
     const allocator = std.testing.allocator;
     var threaded: Io.Threaded = .init(allocator, .{});
     defer threaded.deinit();
@@ -44,10 +44,14 @@ test "NVFP4 reference dequant std.Io.Reader" {
     const parsed_config = try std.json.parseFromTokenSource(DummyModel, allocator, &json_reader, .{ .ignore_unknown_fields = true });
     defer parsed_config.deinit();
 
-    const chunk_buffer = try allocator.alloc(tensors.bf16, 48);
+    const chunk_buffer = try allocator.alignedAlloc(
+        tensors.bf16,
+        std.mem.Alignment.fromByteUnits(32),
+        48,
+    );
     defer allocator.free(chunk_buffer);
 
-    var reader = (try quantizations.getDequantReaderRef(
+    var reader = (try getReader(
         &collection,
         "nvfp4_weight",
         parsed_config.value,
@@ -60,4 +64,12 @@ test "NVFP4 reference dequant std.Io.Reader" {
 
     try reader.interface.readSliceAll(output);
     try std.testing.expectEqualSlices(u8, expected, output);
+}
+
+test "NVFP4 reference dequant std.Io.Reader" {
+    try testNvfp4SerialReader(quantizations.getDequantReaderRef);
+}
+
+test "NVFP4 SIMD serial dequant std.Io.Reader" {
+    try testNvfp4SerialReader(quantizations.getDequantSimdReader);
 }

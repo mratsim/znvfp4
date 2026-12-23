@@ -46,7 +46,7 @@ const Benchmark = struct {
     config: DummyModel,
     source: []u8,
     output: []u8,
-    chunk_buffer: []tensors.bf16,
+    chunk_buffer: []align(32) tensors.bf16,
     ring_storage: []align(ring_buffers.MemAlign) u8,
     num_workers: usize,
     chunk_size: usize,
@@ -113,6 +113,17 @@ fn benchReaderSimd(ctx: *Benchmark) !void {
 
 fn benchReaderRef(ctx: *Benchmark) !void {
     var reader = (try quantizations.getDequantReaderRef(
+        ctx.collection,
+        "nvfp4_weight",
+        ctx.config,
+        ctx.chunk_buffer[0 .. ctx.chunk_size / @sizeOf(tensors.bf16)],
+    )) orelse @panic("missing tensor: nvfp4_weight");
+    try reader.interface.readSliceAll(ctx.output);
+    std.mem.doNotOptimizeAway(ctx.output);
+}
+
+fn benchReaderSimdSerial(ctx: *Benchmark) !void {
+    var reader = (try quantizations.getDequantSimdReader(
         ctx.collection,
         "nvfp4_weight",
         ctx.config,
@@ -193,7 +204,11 @@ pub fn main(init: std.process.Init) !void {
     defer allocator.free(source);
     const output = try allocator.alloc(u8, output_bytes);
     defer allocator.free(output);
-    const chunk_buffer = try allocator.alloc(tensors.bf16, chunk_sizes[chunk_sizes.len - 1] / @sizeOf(tensors.bf16));
+    const chunk_buffer = try allocator.alignedAlloc(
+        tensors.bf16,
+        std.mem.Alignment.fromByteUnits(32),
+        chunk_sizes[chunk_sizes.len - 1] / @sizeOf(tensors.bf16),
+    );
     defer allocator.free(chunk_buffer);
     @memset(source, 0x42);
 
@@ -222,12 +237,13 @@ pub fn main(init: std.process.Init) !void {
     for (chunk_sizes) |chunk_size| {
         ctx.chunk_size = chunk_size;
         try benchReaderRef(&ctx);
+        try benchReaderSimdSerial(&ctx);
         try benchReader(&ctx);
         try benchReaderSimd(&ctx);
     }
 
-    try stdout.print("=== NVFP4RefReader / NVFP4MtReader / NVFP4MtSimdReader throughput ({d} samples x {d:.0}GB) ===\n", .{ samples, @as(f64, @floatFromInt(input_bytes)) / 1e9 });
-    try stdout.print("Tensor: [{d}, {d}] NVFP4 -> {d} BF16 bytes\n\n", .{ rows, cols, output_bytes });
+    try stdout.print("=== NVFP4RefReader / NVFP4SimdReader / NVFP4MtReader / NVFP4MtSimdReader throughput ({d} samples x {d:.0}GB) ===\n", .{ samples, @as(f64, @floatFromInt(input_bytes)) / 1e9 });
+    try stdout.print("Tensor: [{d}, {d}] NVFP4 {d} bytes -> {d} BF16 bytes\n\n", .{ rows, cols, input_bytes, output_bytes });
 
     _ = try bench(stdout, "memcpy", samples, output_bytes, &ctx, benchMemcpy);
     for (chunk_sizes) |chunk_size| {
@@ -237,19 +253,20 @@ pub fn main(init: std.process.Init) !void {
         const ref_label = try std.fmt.bufPrint(&label_buffer, "NVFP4RefReader {d}", .{chunk_size});
         _ = try bench(stdout, ref_label, samples, output_bytes, &ctx, benchReaderRef);
 
+        const simd_label = try std.fmt.bufPrint(&label_buffer, "NVFP4SimdReader {d}", .{chunk_size});
+        _ = try bench(stdout, simd_label, samples, output_bytes, &ctx, benchReaderSimdSerial);
+
         const mt_label = try std.fmt.bufPrint(&label_buffer, "NVFP4MtReader {d}", .{chunk_size});
         _ = try bench(stdout, mt_label, samples, output_bytes, &ctx, benchReader);
 
-        const simd_label = try std.fmt.bufPrint(&label_buffer, "NVFP4MtSimdReader {d}", .{chunk_size});
-        _ = try bench(stdout, simd_label, samples, output_bytes, &ctx, benchReaderSimd);
+        const mt_simd_label = try std.fmt.bufPrint(&label_buffer, "NVFP4MtSimdReader {d}", .{chunk_size});
+        _ = try bench(stdout, mt_simd_label, samples, output_bytes, &ctx, benchReaderSimd);
     }
 
-    const expansion = @as(f64, @floatFromInt(output_bytes)) / @as(f64, @floatFromInt(input_bytes));
     const gen5_read_ms = @as(f64, @floatFromInt(input_bytes)) / (pcie_gen5_x4_gb_s * 1e9) * 1e3;
     const gen4_read_ms = @as(f64, @floatFromInt(input_bytes)) / (pcie_gen4_x4_gb_s * 1e9) * 1e3;
     try stdout.print("\nNVMe PCIe reference\n", .{});
     try stdout.print("--------------------\n", .{});
-    try stdout.print("NVFP4 input bytes {d}, BF16 output bytes {d} (expansion {d:.2}x)\n", .{ input_bytes, output_bytes, expansion });
     try stdout.print("PCIe Gen5 x4:{d:>8.3} GB/s raw  {d:>7.3} ms/tensor\n", .{ pcie_gen5_x4_gb_s, gen5_read_ms });
     try stdout.print("PCIe Gen4 x4:{d:>8.3} GB/s raw  {d:>7.3} ms/tensor\n", .{ pcie_gen4_x4_gb_s, gen4_read_ms });
 }

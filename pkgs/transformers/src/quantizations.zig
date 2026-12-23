@@ -15,6 +15,7 @@ const ring_buffers = @import("ring_buffers");
 const quant_nvfp4_mt = @import("quantizations/quant_nvfp4_mt.zig");
 const quant_nvfp4_mt_simd = @import("quantizations/quant_nvfp4_mt_simd.zig");
 const quant_nvfp4_ref = @import("quantizations/quant_nvfp4_ref.zig");
+const quant_nvfp4_simd = @import("quantizations/quant_nvfp4_simd.zig");
 
 pub const QuantFormatKind = enum {
     qBf16,
@@ -102,6 +103,21 @@ pub fn getDequantReaderRef(
             return null;
         }
         return quant_nvfp4_ref.NVFP4RefReader.init(stc, tensor_name, chunk_buffer);
+    }
+    return null;
+}
+
+pub fn getDequantSimdReader(
+    stc: *const safetensors.collections.SafetensorsCollection,
+    tensor_name: []const u8,
+    config: anytype,
+    chunk_buffer: []align(32) tensors.bf16,
+) !?quant_nvfp4_simd.NVFP4SimdReader {
+    if (config.quantization_config) |quantization_config| {
+        if (!quantization_config.isNvfp4(tensor_name)) {
+            return null;
+        }
+        return quant_nvfp4_simd.NVFP4SimdReader.init(stc, tensor_name, chunk_buffer);
     }
     return null;
 }
