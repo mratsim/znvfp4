@@ -56,7 +56,8 @@ fn bench(
     stdout: *Io.Writer,
     label: []const u8,
     n_samples: usize,
-    op_bytes: usize,
+    op_input_bytes: usize,
+    op_output_bytes: usize,
     ctx: *Benchmark,
     comptime op: fn (*Benchmark) anyerror!void,
 ) !f64 {
@@ -68,11 +69,11 @@ fn bench(
         total_ns += @as(f64, @floatFromInt(start.durationTo(stop).raw.nanoseconds));
     }
     const mean_s = total_ns / @as(f64, @floatFromInt(n_samples)) / 1e9;
-    const gb_s = @as(f64, @floatFromInt(op_bytes)) / 1e9 / mean_s;
-    const gib_s = @as(f64, @floatFromInt(op_bytes)) / (1024.0 * 1024.0 * 1024.0) / mean_s;
+    const input_gib_s = @as(f64, @floatFromInt(op_input_bytes)) / (1024.0 * 1024.0 * 1024.0) / mean_s;
+    const output_gib_s = @as(f64, @floatFromInt(op_output_bytes)) / (1024.0 * 1024.0 * 1024.0) / mean_s;
     try stdout.print(
-        "{s:<26} {d:>8.3} ms  {d:>7.3} GB/s  {d:>7.2} GiB/s\n",
-        .{ label, mean_s * 1e3, gb_s, gib_s },
+        "{s:<26} {d:>8.3}  {d:>11.2}  {d:>12.2}\n",
+        .{ label, mean_s * 1e3, input_gib_s, output_gib_s },
     );
     return mean_s;
 }
@@ -244,23 +245,24 @@ pub fn main(init: std.process.Init) !void {
 
     try stdout.print("=== NVFP4RefReader / NVFP4SimdReader / NVFP4MtReader / NVFP4MtSimdReader throughput ({d} samples x {d:.0}GB) ===\n", .{ samples, @as(f64, @floatFromInt(input_bytes)) / 1e9 });
     try stdout.print("Tensor: [{d}, {d}] NVFP4 {d} bytes -> {d} BF16 bytes\n\n", .{ rows, cols, input_bytes, output_bytes });
+    try stdout.print("{s:<26} {s:>8}  {s:>11}  {s:>12}\n", .{ "Operation", "ms", "input GiB/s", "output GiB/s" });
 
-    _ = try bench(stdout, "memcpy", samples, output_bytes, &ctx, benchMemcpy);
+    _ = try bench(stdout, "memcpy", samples, output_bytes, output_bytes, &ctx, benchMemcpy);
     for (chunk_sizes) |chunk_size| {
         ctx.chunk_size = chunk_size;
         var label_buffer: [32]u8 = undefined;
 
         const ref_label = try std.fmt.bufPrint(&label_buffer, "NVFP4RefReader {d}", .{chunk_size});
-        _ = try bench(stdout, ref_label, samples, output_bytes, &ctx, benchReaderRef);
+        _ = try bench(stdout, ref_label, samples, input_bytes, output_bytes, &ctx, benchReaderRef);
 
         const simd_label = try std.fmt.bufPrint(&label_buffer, "NVFP4SimdReader {d}", .{chunk_size});
-        _ = try bench(stdout, simd_label, samples, output_bytes, &ctx, benchReaderSimdSerial);
+        _ = try bench(stdout, simd_label, samples, input_bytes, output_bytes, &ctx, benchReaderSimdSerial);
 
         const mt_label = try std.fmt.bufPrint(&label_buffer, "NVFP4MtReader {d}", .{chunk_size});
-        _ = try bench(stdout, mt_label, samples, output_bytes, &ctx, benchReader);
+        _ = try bench(stdout, mt_label, samples, input_bytes, output_bytes, &ctx, benchReader);
 
         const mt_simd_label = try std.fmt.bufPrint(&label_buffer, "NVFP4MtSimdReader {d}", .{chunk_size});
-        _ = try bench(stdout, mt_simd_label, samples, output_bytes, &ctx, benchReaderSimd);
+        _ = try bench(stdout, mt_simd_label, samples, input_bytes, output_bytes, &ctx, benchReaderSimd);
     }
 
     const gen5_read_ms = @as(f64, @floatFromInt(input_bytes)) / (pcie_gen5_x4_gb_s * 1e9) * 1e3;
